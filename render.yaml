@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: zeryx-animes
+    runtime: node
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: ANIME_SOURCE_URL
+        value: https://animesonlines.cc
