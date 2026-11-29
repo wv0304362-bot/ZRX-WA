@@ -78,7 +78,7 @@ async function fetchPage(url, referer = `${BASE_URL}/`) {
 
         try {
             const resp = await axios.get(url, {
-                timeout: 15000,
+                timeout: 6500,
                 maxRedirects: 5,
                 httpsAgent: strat.httpsAgent,
                 proxy: strat.proxy,
@@ -206,7 +206,7 @@ async function fetchJikanFallback(query = '') {
         ? `https://api.jikan.moe/v4/anime?q=${encodeURIComponent(query)}&sfw=true&limit=24`
         : `https://api.jikan.moe/v4/top/anime?filter=bypopularity&sfw=true&limit=24`;
 
-    const resp = await axios.get(endpoint, { timeout: 12000 });
+    const resp = await axios.get(endpoint, { timeout: 8000 });
     const list = Array.isArray(resp.data?.data) ? resp.data.data : [];
 
     return list
@@ -251,20 +251,24 @@ async function scrapeHome() {
         }
     }
 
-    const fallbackCards = await fetchJikanFallback('');
-    if (fallbackCards.length > 0) {
-        return {
-            sourceUsed: 'jikan-fallback',
-            strategy: 'api-fallback',
-            warning:
-                'Site de origem bloqueou a requisição direta; exibindo catálogo alternativo seguro.',
-            data: {
-                spotlight: fallbackCards.slice(0, 8),
-                trending: fallbackCards.slice(0, 16),
-                latest: fallbackCards.slice(8, 24),
-                dubbed: [],
-            },
-        };
+    try {
+        const fallbackCards = await fetchJikanFallback('');
+        if (fallbackCards.length > 0) {
+            return {
+                sourceUsed: 'jikan-fallback',
+                strategy: 'api-fallback',
+                warning:
+                    'Site de origem demorou ou bloqueou a conexão; exibindo catálogo alternativo seguro.',
+                data: {
+                    spotlight: fallbackCards.slice(0, 8),
+                    trending: fallbackCards.slice(0, 16),
+                    latest: fallbackCards.slice(8, 24),
+                    dubbed: [],
+                },
+            };
+        }
+    } catch (fallbackErr) {
+        lastErr = fallbackErr || lastErr;
     }
 
     throw lastErr || new Error('Falha ao consultar o site de origem.');
@@ -294,12 +298,13 @@ async function scrapeSearch(q) {
         }
     }
 
-    const fallbackResults = await fetchJikanFallback(q);
-    if (fallbackResults.length > 0 || !lastErr) {
+    try {
+        const fallbackResults = await fetchJikanFallback(q);
         return { sourceUsed: 'jikan-fallback', data: fallbackResults };
+    } catch (fallbackErr) {
+        if (lastErr) throw lastErr;
+        throw fallbackErr;
     }
-
-    throw lastErr;
 }
 
 async function scrapeEpisodes(targetUrl) {
