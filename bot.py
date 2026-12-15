@@ -1,9 +1,10 @@
+import os
 import re
 import time
 import io
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import requests
-import pytesseract
-from PIL import Image
 import telebot
 from telebot import types
 
@@ -29,6 +30,23 @@ DAY_MS = 24 * 60 * 60 * 1000
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML")
 
 user_sessions = {}
+
+
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-type", "text/plain; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(b"ZERYX Bot Online")
+
+    def log_message(self, format, *args):
+        return
+
+
+def start_web_server():
+    port = int(os.environ.get("PORT", 10000))
+    server = HTTPServer(("0.0.0.0", port), HealthHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
 def clean_app_id(raw_id: str) -> str:
@@ -166,29 +184,6 @@ def handle_text_id(message):
         )
 
 
-def verify_ocr_receipt(image_bytes: bytes, expected_price: float) -> tuple[bool, str]:
-    try:
-        img = Image.open(io.BytesIO(image_bytes))
-        ocr_text = pytesseract.image_to_string(img, lang="por+eng").lower()
-
-        has_pix_word = any(k in ocr_text for k in ["pix", "comprovante", "transferência", "transferencia", "pagamento"])
-        has_dest = (
-            "12a00a2d" in ocr_text
-            or "985707111" in ocr_text
-            or "98570-7111" in ocr_text
-        )
-
-        price_int = int(expected_price)
-        price_br = f"{expected_price:.2f}".replace(".", ",")
-        has_price = (price_br in ocr_text) or (f"r$ {price_int}" in ocr_text) or (f"r${price_int}" in ocr_text)
-
-        if has_pix_word and has_price and has_dest:
-            return True, "Comprovante validado automaticamente (PIX + Valor + Chave)."
-        return False, f"Leitura parcial (PIX={has_pix_word}, Valor={has_price}, Chave={has_dest})."
-    except Exception as e:
-        return False, f"Falha OCR: {e}"
-
-
 def process_receipt_activation(chat_id: int, plan_code: str, app_id: str):
     plan = PLANS[plan_code]
     ok, _ = fb_add_days(app_id, plan["days"], plan["label"])
@@ -234,40 +229,30 @@ def handle_receipt_photo(message):
         )
         return
 
-    bot.send_message(chat_id, "🔍 Analisando comprovante PIX...")
-    file_info = bot.get_file(message.photo[-1].file_id)
-    img_bytes = bot.download_file(file_info.file_path)
-
     plan = PLANS[plan_code]
-    is_valid, reason = verify_ocr_receipt(img_bytes, plan["price_val"])
-
-    if is_valid:
-        process_receipt_activation(chat_id, plan_code, app_id)
-    else:
-        bot.send_message(
-            chat_id,
-            f"⏳ <b>Comprovante recebido para o ID</b> <code>@{app_id}</code>!\n"
-            f"Estamos concluindo a verificação do plano <b>{plan['label']}</b>. Aguarde um instante.",
+    bot.send_message(
+        chat_id,
+        f"⏳ <b>Comprovante recebido para o ID</b> <code>@{app_id}</code>!\n"
+        f"Enviado para confirmação do plano <b>{plan['label']}</b>. Aguarde um instante.",
+    )
+    if ADMIN_TELEGRAM_ID:
+        kb = types.InlineKeyboardMarkup()
+        kb.add(
+            types.InlineKeyboardButton(
+                text=f"✅ Liberar {plan['days']}d para @{app_id}",
+                callback_data=f"approve:{chat_id}:{plan_code}:{app_id}",
+            )
         )
-        if ADMIN_TELEGRAM_ID:
-            kb = types.InlineKeyboardMarkup()
-            kb.add(
-                types.InlineKeyboardButton(
-                    text=f"✅ Liberar {plan['days']}d para @{app_id}",
-                    callback_data=f"approve:{chat_id}:{plan_code}:{app_id}",
-                )
-            )
-            bot.send_photo(
-                ADMIN_TELEGRAM_ID,
-                message.photo[-1].file_id,
-                caption=(
-                    f"🧾 <b>Novo Comprovante PIX</b>\n"
-                    f"👤 ID App: <code>@{app_id}</code>\n"
-                    f"💎 Plano: {plan['label']}\n"
-                    f"ℹ️ Motivo revisão: {reason}"
-                ),
-                reply_markup=kb,
-            )
+        bot.send_photo(
+            ADMIN_TELEGRAM_ID,
+            message.photo[-1].file_id,
+            caption=(
+                f"🧾 <b>Novo Comprovante PIX</b>\n"
+                f"👤 ID App: <code>@{app_id}</code>\n"
+                f"💎 Plano: {plan['label']}"
+            ),
+            reply_markup=kb,
+        )
 
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("approve:"))
@@ -284,5 +269,7 @@ def handle_admin_approve(call):
     )
 
 
-print("🤖 Bot ZERYX ANIME rodando...")
-bot.infinity_polling(skip_pending=True)
+if __name__ == "__main__":
+    start_web_server()
+    print("🤖 Bot ZERYX ANIME rodando...")
+    bot.infinity_polling(skip_pending=True)
